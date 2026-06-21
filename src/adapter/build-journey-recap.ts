@@ -19,6 +19,12 @@ export interface JourneyRecapInput {
   hpLossAccum: number;
   conditions: Character['conditions'];
   visitedSceneNames: string[];
+  /**
+   * 探索回响：按 flag 条件增减的结局尾声行。
+   * 每条渲染成 `旁白:<line> -when=<flag>==true;`，只有玩家探索到对应 flag 才显示。
+   * 让"翻箱子/救人/读日记"等探索在结局文案里真正留下痕迹（不改结局分类，只增减文案）。
+   */
+  conditionalEpilogue?: ReadonlyArray<{ flag: string; line: string }>;
 }
 
 export function buildJourneyRecap(input: JourneyRecapInput): string {
@@ -60,9 +66,14 @@ export function buildJourneyRecap(input: JourneyRecapInput): string {
     .map((l) => l.replace(/\|/g, '｜'))
     .join('|');
 
+  // 探索回响：在最终回顾卡之前，按 flag 条件逐行显示（只显示探索到的）。
+  const epilogueLines = (input.conditionalEpilogue ?? [])
+    .map((e) => `旁白:${e.line.replace(/\n/g, ' ')} -when=${e.flag}==true;`);
+
   return [
     `;------------------- journey recap ------------------`,
     `label:journey_recap;`,
+    ...epilogueLines,
     `intro:${introContent} -animation=fadeIn -fontColor=rgba(216, 201, 166, 1) -fontSize=medium -delayTime=2200;`,
     `end;`,
   ].join('\n');

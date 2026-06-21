@@ -1,6 +1,6 @@
 // Character 角色卡持久化 —— V0 落本机 JSON
 //
-// 路径约定：~/.ai-coc-keeper/characters/<id>.json
+// 路径约定：~/.cocgal/characters/<id>.json
 // W9 不做云存储, 简单粗暴文件即可
 
 import { readFile, writeFile, mkdir, readdir, unlink } from 'node:fs/promises';
@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Character, Item, Condition } from '../types/character.js';
 
-const STORAGE_DIR = join(homedir(), '.ai-coc-keeper', 'characters');
+const STORAGE_DIR = join(homedir(), '.cocgal', 'characters');
 
 /** Character 持久化序列化形式（Map → 数组）*/
 export interface SerializedCharacter {
@@ -58,7 +58,7 @@ async function ensureDir(): Promise<void> {
   await mkdir(STORAGE_DIR, { recursive: true });
 }
 
-/** 把角色保存到 ~/.ai-coc-keeper/characters/<id>.json */
+/** 把角色保存到 ~/.cocgal/characters/<id>.json */
 export async function saveCharacter(c: Character): Promise<string> {
   await ensureDir();
   const path = join(STORAGE_DIR, `${c.id}.json`);

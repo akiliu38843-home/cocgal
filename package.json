@@ -1,5 +1,5 @@
 {
-  "name": "ai-coc-keeper",
+  "name": "cocgal",
   "version": "0.3.0",
   "description": "AI-powered Keeper for solo Call of Cthulhu-style scenarios with galgame UI",
   "type": "module",
@@ -12,6 +12,11 @@
     "parse": "node --env-file=.env --import tsx scripts/parse-scenario.ts",
     "parse:multi": "node --env-file=.env --import tsx scripts/parse-scenario-multi.ts",
     "parse:text": "node --env-file=.env --import tsx scripts/parse-text.ts",
+    "parse:idea": "node --env-file=.env --import tsx scripts/parse-ideapotheosis.ts",
+    "parse:idea-loc": "node --env-file=.env --import tsx scripts/parse-ideapotheosis-locations.ts",
+    "parse:idea-all": "node --env-file=.env --import tsx scripts/parse-ideapotheosis-all.ts",
+    "reparse:idea-rich": "node --env-file=.env --import tsx scripts/reparse-ideapotheosis-rich.ts",
+    "test:narration": "node --env-file=.env --import tsx scripts/test-narration-quality.ts",
     "build:test": "node --import tsx scripts/build-test-scenario.ts",
     "build:kohaku-v3": "node --import tsx scripts/build-kohaku-v3.ts",
     "polish:kohaku-v3": "node --env-file=.env --import tsx scripts/polish-kohaku-v3-expansions.ts",

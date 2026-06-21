@@ -25,6 +25,8 @@ import { applyDamage } from '../engine/damage.js';
 import { rollDice } from '../engine/dice.js';
 import { DefaultRng, type Rng } from '../engine/rng.js';
 import { loadScenarioFromJson } from '../engine/scenario-validator.js';
+import { loadEnemies, resolveCombatEvent } from '../engine/combat-resolver.js';
+import type { EnemyDef } from '../types/combat.js';
 import { loadCharacter, listCharacters } from '../character/save-load.js';
 import { skillTotal, recomputeDerivedStats } from '../types/character.js';
 import { buildSceneContext } from '../llm/prompts.js';
@@ -33,6 +35,11 @@ import type { Scenario, Scene } from '../types/scenario.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = resolve(__dirname, '../..');
+
+// scenarioId → enemies.json 目录名（两者不同时需要映射）
+const SCENARIO_TO_ENEMY_DIR: Record<string, string> = {
+  'kohaku-no-rou-v2': 'csc-kohaku',
+};
 
 // ─── Session 管理 ─────────────────────────────────────
 
@@ -75,13 +82,16 @@ async function defaultCharacter(): Promise<Character> {
     const list = await listCharacters();
     if (list.length > 0) return await loadCharacter(list[0]!.id);
   } catch { /* */ }
-  // 兜底硬编一个
+  // 兜底硬编一个（琥珀の牢 剧本：记者·林夏，持手枪，技能同 build-test-scenario 一致）
   const c: Character = {
     id: 'default', name: '林夏', occupation: '记者', age: 28,
     attributes: { STR: 60, DEX: 60, INT: 80, CON: 60, POW: 60, APP: 60, SIZ: 60, EDU: 80 },
     maxHp: 0, maxMp: 0, maxSanity: 0, currentHp: 0, currentMp: 0, currentSanity: 0,
     luck: 50, movement: 0, dodge: 0, brawl: 0,
-    skills: new Map(), inventory: [], conditions: [],
+    skills: new Map([
+      ['firearms_handgun', { key: 'firearms_handgun', name: '手枪', base: 20, occupational: 35, personal: 0, experienced: false }],
+    ]),
+    inventory: [], conditions: [],
   };
   recomputeDerivedStats(c);
   c.currentHp = c.maxHp; c.currentMp = c.maxMp; c.currentSanity = c.maxSanity;
@@ -136,7 +146,17 @@ interface ApiResponse {
   sessionId?: string;
   characterSummary?: { name: string; occupation: string; hp: string; sanity: string; conditions: string[] };
   scene?: { id: string; name: string; narrate: string; suggestedActions: Array<{ idx: number; label: string; hasCheck: boolean; hasSanityCost: boolean }>; exits: Array<{ idx: number; condition: string; toScene: string }> };
-  result?: { narrate: string; badges: string[]; nextSceneId?: string };
+  result?: {
+    narrate: string;
+    badges: string[];
+    nextSceneId?: string;
+    /** 有骰检时携带，前端用来播放掷骰动画 */
+    rollInfo?: { skill: string; roll: number; target: number; outcome: string; effects?: Array<{ stat: string; delta: number; to: number; max: number }> };
+    /** 行动后重新生成的新行动列表，支持同场景多轮探索 */
+    suggestedActions?: Array<{ idx: number; label: string; hasCheck: boolean; hasSanityCost: boolean }>;
+  };
+  /** 玩家死亡 —— HP 归零，游戏结束 */
+  gameOver?: boolean;
   error?: string;
 }
 
@@ -188,7 +208,7 @@ async function apiEnterScene(sessionId: string, sceneId: string): Promise<ApiRes
 
   // 1) LLM 主叙事
   const action = await session.adapter.enterScene({
-    scenario: { id: session.scenario.id, title: session.scenario.title, setting: session.scenario.setting },
+    scenario: { id: session.scenario.id, title: session.scenario.title, setting: session.scenario.setting, styleGuide: session.scenario.styleGuide, authorNotes: session.scenario.authorNotes, npcs: session.scenario.npcs },
     scene: { id: scene.id, name: scene.name, description: scene.description, hints: scene.hints ?? [] },
     character: session.character,
     narrative: session.narrative,
@@ -209,10 +229,66 @@ async function apiEnterScene(sessionId: string, sceneId: string): Promise<ApiRes
   }
   if (badges.length) narrate += '\n\n' + badges.join(' ');
 
-  // 3) LLM 建议行动 (in-scene)
+  // 3) 处理强制战斗事件（mandatoryEvents.kind === 'combat'）
+  // loadEnemies 用 readFileSync；无 enemies.json 的剧本静默跳过
+  const enemyDir = SCENARIO_TO_ENEMY_DIR[session.scenarioId] ?? session.scenarioId;
+  let enemies: Record<string, EnemyDef> = {};
+  try { enemies = loadEnemies(enemyDir); } catch { /* 本剧本无战斗数据 */ }
+
+  let combatForceSceneId: string | undefined;
+  let playerDied = false;
+  for (const ev of (scene.mandatoryEvents ?? [])) {
+    if (ev.kind !== 'combat') continue;
+    const eid = ev.enemyId;
+    if (!eid) continue;
+
+    // Bug 1 fix: 已打过的敌人不重复触发
+    if (session.narrative.getFlag(`combat_${eid}_done`)) continue;
+
+    const enemyDef = enemies[eid];
+    if (!enemyDef) { narrate += `\n\n[⚔️ 找不到敌人数据: ${eid}]`; continue; }
+
+    const outcome = resolveCombatEvent(ev, eid, enemyDef, session.character, session.narrative, session.rng);
+
+    // 战斗叙事：开场旁白 + 每回合行动
+    narrate += '\n\n' + ev.narrate;
+    for (const ca of outcome.actionLog) narrate += '\n' + ca.narrate;
+
+    // 状态 badge
+    const statusZh: Record<string, string> = { won: '胜利', fled: '逃脱', down: '倒下', timeout: '撑过' };
+    const combatBadge = `[⚔️ ${enemyDef.name} · ${statusZh[outcome.status] ?? outcome.status}]`;
+    const hpBadge = `[HP → ${outcome.playerHpRemaining}/${session.character.maxHp}]`;
+    const sanBadge = outcome.playerSanityLost > 0
+      ? `[心智 -${outcome.playerSanityLost} → ${session.character.currentSanity}/${session.character.maxSanity}]`
+      : '';
+    narrate += '\n\n' + [combatBadge, hpBadge, sanBadge].filter(Boolean).join(' ');
+
+    // Bug 2 fix: 玩家死亡（HP 归零）→ 游戏结束
+    if (session.character.currentHp <= 0) {
+      playerDied = true;
+      narrate += '\n\n你倒下了——一切归于黑暗。';
+      break;
+    }
+
+    // 路由（第一个有决定性结果的战斗优先）
+    if (!combatForceSceneId) {
+      const success = outcome.status === 'won' || outcome.status === 'timeout';
+      combatForceSceneId = success ? ev.onSuccess : ev.onFailure;
+    }
+  }
+
+  if (playerDied) {
+    return {
+      ok: true, sessionId, characterSummary: charSummary(session),
+      scene: { id: scene.id, name: scene.name, narrate, suggestedActions: [], exits: [] },
+      gameOver: true,
+    };
+  }
+
+  // 4) LLM 建议行动 (in-scene)
   const sceneContext = buildSceneContext({
-    scenario: { id: session.scenario.id, title: session.scenario.title, setting: session.scenario.setting },
-    scene: { id: scene.id, name: scene.name, description: scene.description, hints: scene.hints ?? [] },
+    scenario: { id: session.scenario.id, title: session.scenario.title, setting: session.scenario.setting, styleGuide: session.scenario.styleGuide, authorNotes: session.scenario.authorNotes, npcs: session.scenario.npcs },
+    scene: { id: scene.id, name: scene.name, description: scene.description, hints: scene.hints ?? [], expectedChecks: scene.expectedChecks },
     character: session.character,
     narrative: session.narrative,
   });
@@ -229,7 +305,12 @@ async function apiEnterScene(sessionId: string, sceneId: string): Promise<ApiRes
     (session as Session & { _lastSuggested?: typeof suggested })._lastSuggested = suggested;
   } catch { /* */ }
 
-  const exits = (scene.exits ?? []).map((e, i) => ({ idx: i, condition: e.condition, toScene: e.toScene }));
+  let exits = (scene.exits ?? []).map((e, i) => ({ idx: i, condition: e.condition, toScene: e.toScene }));
+  // 战斗强制路由：只留指向 combatForceSceneId 的出口（保留原 idx 供服务端查找用）
+  if (combatForceSceneId) {
+    const forced = exits.find((e) => e.toScene === combatForceSceneId);
+    if (forced) exits = [{ ...forced, condition: '⚔️ ' + forced.condition }];
+  }
   return {
     ok: true,
     sessionId, characterSummary: charSummary(session),
@@ -247,6 +328,10 @@ async function apiResolveAction(sessionId: string, actionIdx: number): Promise<A
   const badges: string[] = [];
   let narrate: string;
   let checkSucceeded = true;
+  type RollEffect = { stat: string; delta: number; to: number; max: number };
+  const rollEffects: RollEffect[] = [];
+  let rollInfo: { skill: string; roll: number; target: number; outcome: string; effects: RollEffect[] } | undefined;
+
   if (a.kind === 'check') {
     const target = skillTargetFromChar(session.character, a.check.skill);
     const r = rollCheck({ target, difficulty: a.check.difficulty }, session.rng);
@@ -254,6 +339,7 @@ async function apiResolveAction(sessionId: string, actionIdx: number): Promise<A
     const skillName = session.character.skills.get(a.check.skill)?.name ?? skillIdToZh(a.check.skill);
     badges.push(`[${skillName} ${r.roll}/${r.effectiveTarget} ${outcomeToZh(r.outcome)}]`);
     narrate = r.succeeded ? a.successNarrate : a.failNarrate;
+    rollInfo = { skill: skillName, roll: r.roll, target: r.effectiveTarget, outcome: outcomeToZh(r.outcome), effects: rollEffects };
   } else {
     narrate = a.resultNarrate;
   }
@@ -267,6 +353,9 @@ async function apiResolveAction(sessionId: string, actionIdx: number): Promise<A
     }, session.rng);
     const r = applySanityLossSession(session, sanResult.actualLoss, a.label);
     if (r.badge) badges.push(r.badge);
+    if (sanResult.actualLoss > 0) {
+      rollEffects.push({ stat: 'san', delta: -sanResult.actualLoss, to: session.character.currentSanity, max: session.character.maxSanity });
+    }
   }
 
   if (a.damageCost) {
@@ -278,12 +367,44 @@ async function apiResolveAction(sessionId: string, actionIdx: number): Promise<A
       if (dr.triggeredConditions.includes('major_wound')) dmgBadge += ' 重伤';
       if (dr.triggeredConditions.includes('unconscious')) dmgBadge += ' 昏迷';
       badges.push(dmgBadge);
+      rollEffects.push({ stat: 'hp', delta: -dr.actualDamage, to: session.character.currentHp, max: session.character.maxHp });
     }
   }
 
+  // Bug 2 fix: 行动伤害也可能导致死亡
+  if (session.character.currentHp <= 0) {
+    return {
+      ok: true, sessionId, characterSummary: charSummary(session),
+      result: { narrate: narrate + '\n\n你的生命体征归零。', badges, ...(rollInfo ? { rollInfo } : {}) },
+      gameOver: true,
+    };
+  }
+
+  // 多轮探索：记录本次行动到对话历史，重新生成一批不重复的新行动。
+  // 前端据此让玩家在同一地点连续调查多次，而不是选 1 次就被推走。
+  let nextActions: NonNullable<ApiResponse['result']>['suggestedActions'] = [];
+  try {
+    session.adapter.noteActionTaken(a.label, narrate);
+    const curSceneId = session.narrative.getCurrentScene();
+    const curScene = session.scenario.scenes.find((s) => s.id === curSceneId);
+    if (curScene) {
+      const sceneContext = buildSceneContext({
+        scenario: { id: session.scenario.id, title: session.scenario.title, setting: session.scenario.setting, styleGuide: session.scenario.styleGuide, authorNotes: session.scenario.authorNotes, npcs: session.scenario.npcs },
+        scene: { id: curScene.id, name: curScene.name, description: curScene.description, hints: curScene.hints ?? [], expectedChecks: curScene.expectedChecks },
+        character: session.character,
+        narrative: session.narrative,
+      });
+      const suggested = await session.adapter.suggestActions({ sceneContext, count: 4 });
+      (session as Session & { _lastSuggested?: typeof suggested })._lastSuggested = suggested;
+      nextActions = suggested.map((s, i) => ({
+        idx: i, label: s.label, hasCheck: s.kind === 'check', hasSanityCost: !!s.sanityCost,
+      }));
+    }
+  } catch { /* 生成失败则前端无新行动，玩家照常可继续剧情 */ }
+
   return {
     ok: true, sessionId, characterSummary: charSummary(session),
-    result: { narrate, badges },
+    result: { narrate, badges, ...(rollInfo ? { rollInfo } : {}), suggestedActions: nextActions },
   };
 }
 
@@ -319,7 +440,7 @@ const STATIC_HTML = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>ai-coc-keeper · 真实时模式</title>
+<title>琥珀の牢 · AI 实时跑团</title>
 <style>
   body { font-family: -apple-system, sans-serif; max-width: 720px; margin: 30px auto; padding: 0 20px; background: #1a1a1a; color: #ddd; line-height: 1.7; }
   h1 { color: #c2a878; border-bottom: 1px solid #444; padding-bottom: 8px; }
@@ -339,10 +460,11 @@ const STATIC_HTML = `<!DOCTYPE html>
 </style>
 </head>
 <body>
-<h1>ai-coc-keeper · 真实时模式</h1>
+<h1>琥珀の牢 · AI 实时跑团</h1>
 
 <div id="boot">
-  <button onclick="startGame()">开始 ·《失踪的馆长》</button>
+  <p style="color:#888;font-size:14px;margin-bottom:12px">克苏鲁神话单人本 · AI 实时主持 · 调查员：林夏（记者）</p>
+  <button onclick="startGame()">开始游戏</button>
 </div>
 
 <div id="status" class="status" style="display:none">
@@ -358,6 +480,12 @@ const STATIC_HTML = `<!DOCTYPE html>
 <div id="exits" class="exits"></div>
 <div id="loading" class="loading" style="display:none">⏳ AI 思考中...</div>
 <div id="error" class="error" style="display:none"></div>
+<div id="game-over" style="display:none;background:#3a1a1a;color:#ff6666;padding:24px;border-radius:8px;border:1px solid #8b3a3a;margin-top:16px;text-align:center">
+  <div style="font-size:24px;margin-bottom:12px">☠</div>
+  <div style="font-size:18px;margin-bottom:8px">调查员阵亡</div>
+  <div style="color:#aaa;font-size:13px">林夏没能活着走出这里。</div>
+  <button style="margin-top:16px;background:#6a2a2a" onclick="location.reload()">重新开始</button>
+</div>
 
 <script>
 let sessionId = null;
@@ -398,10 +526,10 @@ function updateStatus(s) {
 async function startGame() {
   try {
     document.getElementById('boot').style.display = 'none';
-    const data = await api('/api/session', { scenarioId: 'library-demo' });
+    const data = await api('/api/session', { scenarioId: 'kohaku-no-rou-v2' });
     sessionId = data.sessionId;
     updateStatus(data.characterSummary);
-    await enterScene('scene_entrance');
+    await enterScene('scene_white_room');
   } catch (e) { showError(e.message); }
 }
 
@@ -412,6 +540,7 @@ async function enterScene(sceneId) {
     document.getElementById('scene-name').textContent = data.scene.name;
     document.getElementById('narrate').textContent = data.scene.narrate;
     document.getElementById('narrate').style.display = 'block';
+    if (data.gameOver) { showGameOver(); return; }
     renderActions(data.scene.suggestedActions);
     renderExits(data.scene.exits);
   } catch (e) { showError(e.message); }
@@ -450,6 +579,7 @@ async function doAction(idx) {
     let txt = narrEl.textContent + '\\n\\n' + data.result.narrate;
     if (data.result.badges.length) txt += '\\n\\n' + data.result.badges.join(' ');
     narrEl.textContent = txt;
+    if (data.gameOver) { showGameOver(); return; }
     // 不重置 actions: 玩家可继续探索 (V0: actions 都用一次后失效, 不再 enable)
   } catch (e) { showError(e.message); }
 }
@@ -467,6 +597,12 @@ async function doExit(idx) {
       setTimeout(() => enterScene(data.result.nextSceneId), 1000);
     }
   } catch (e) { showError(e.message); }
+}
+
+function showGameOver() {
+  document.getElementById('actions').innerHTML = '';
+  document.getElementById('exits').innerHTML = '';
+  document.getElementById('game-over').style.display = 'block';
 }
 
 function showError(msg) {
@@ -541,7 +677,7 @@ const server = createServer(async (req, res) => {
 
 const PORT = parseInt(process.env['LIVE_PORT'] ?? '4500', 10);
 server.listen(PORT, () => {
-  console.log(`🎮 ai-coc-keeper 真实时 server: http://localhost:${PORT}`);
+  console.log(`🎮 cocgal 真实时 server: http://localhost:${PORT}`);
   console.log(`   Sessions: in-memory, 6h TTL`);
   console.log(`   Scenarios: src/scenarios/*.json (现有 library-demo)`);
 });

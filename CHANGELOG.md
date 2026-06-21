@@ -1,4 +1,4 @@
-# CHANGELOG · ai-coc-keeper
+# CHANGELOG · cocgal
 
 ## v0.3.0 — 2026-06-01 · "v3 管线 + B 路重构"
 

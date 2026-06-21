@@ -76,7 +76,7 @@ async function main(): Promise<void> {
   // 拼 launcher start.txt
   const lines: string[] = [
     ';=========================================',
-    ';  ai-coc-keeper · 多剧本启动选择器',
+    ';  cocgal · 多剧本启动选择器',
     ';=========================================',
     `setVar:launcherMode=true;`,
     `label:_launcher;`,
@@ -146,7 +146,7 @@ async function main(): Promise<void> {
   // config.txt 改成 launcher 标题
   const configPath = join(WEBGAL_SCENE_DIR, '..', 'config.txt');
   await backupIfNeeded(configPath);
-  await updateWebGalConfig(configPath, { gameName: 'ai-coc-keeper · 单人本平台' });
+  await updateWebGalConfig(configPath, { gameName: 'cocgal · 单人本平台' });
 
   await installWebgalTheme(PROJECT_ROOT);
 

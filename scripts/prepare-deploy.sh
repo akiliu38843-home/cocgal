@@ -14,7 +14,7 @@ if [ ! -d "$DIST_DIR" ]; then
   exit 1
 fi
 
-NAME="${1:-ai-coc-keeper-$(date +%Y%m%d-%H%M%S)}"
+NAME="${1:-cocgal-$(date +%Y%m%d-%H%M%S)}"
 OUT="/tmp/${NAME}.tar.gz"
 
 cd "$DIST_DIR"
@@ -26,5 +26,5 @@ echo ""
 echo "部署 (任选其一):"
 echo "  Vercel:    vercel --prod  (在 $DIST_DIR 里跑)"
 echo "  Netlify:   netlify deploy --prod --dir=$DIST_DIR"
-echo "  CF Pages:  wrangler pages deploy $DIST_DIR --project-name=ai-coc-keeper"
+echo "  CF Pages:  wrangler pages deploy $DIST_DIR --project-name=cocgal"
 echo "  手动:      把 $OUT 解压到任何 CDN / nginx root 即可"

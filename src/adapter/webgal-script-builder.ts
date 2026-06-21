@@ -233,6 +233,17 @@ export interface SceneSectionOptions {
    */
   sceneIndex?: number;
   /**
+   * 预演式战斗（gen-time 由 build 脚本掷骰预演 mandatoryEvents 后产出）。
+   * 玩家先选「观看战斗 / 跳过战斗」：
+   *   - watch: 完整战报（开场白 + 逐回合掷骰徽章 + 结果），走 cocRoll 动画
+   *   - skip:  只看开场白 + 结果（无逐回合掷骰）
+   * 两条路汇合到同一个 after-fight label，再接 stateAfterScene 的 setVar + 死亡判定。
+   * 这样战后 HP/SAN 同步对两条路一致，看不看动画都不影响游戏状态。
+   *
+   * 不走 originalText 节选（会被截断），整段照写。
+   */
+  combatChoice?: { watch: ReadonlyArray<string>; skip: ReadonlyArray<string> };
+  /**
    * V2 (death L1): gen-time 算好的"该场景结束时玩家状态".
    * builder 在主 narrate 末尾插 setVar 同步给 WebGAL, 后面用 -when=currentHp<=0
    * 等条件跳转触发 bad_end.
@@ -254,6 +265,13 @@ export interface SceneSectionOptions {
    */
   deadEndLabel?: string;
   madEndLabel?: string;
+  /**
+   * AI 实时探索模式。
+   * 设为 true 时，把静态 hub-spoke 探索菜单替换为 `cocAI:scene_id;` 命令。
+   * 玩家打开 AI 面板自由探索（AI 实时生成行动），完成后 WebGAL 显示出口 choose。
+   * 注意：AI 探索不会 set WebGAL 状态 flag（探索 flag 由 static inSceneActions 设，此模式不用）。
+   */
+  useAiExplore?: boolean;
   /**
    * 终结场景（无 exits）追加一个"出口选项"，跳到指定 label。
    *
@@ -356,6 +374,25 @@ export function sceneToWebgalSection(
     lines.push(...opts.actions.flatMap((a) => actionToWebgalLines(a)));
   }
 
+  // 预演式战斗：玩家选「观看 / 跳过」，两条路汇合到 after-fight label（在状态同步之前）
+  if (opts.combatChoice && (opts.combatChoice.watch.length > 0 || opts.combatChoice.skip.length > 0)) {
+    const fightLabel = pfx(`${scene.id}_fight`, p);
+    const skipLabel = pfx(`${scene.id}_fight_skip`, p);
+    const afterLabel = pfx(`${scene.id}_fight_done`, p);
+    lines.push(...narrateTextToLines('⚔️ 战斗一触即发——'));
+    lines.push(`choose:▶ 观看战斗:${fightLabel}|⏭ 跳过战斗（直接看结果）:${skipLabel};`);
+    lines.push('');
+    lines.push(`label:${fightLabel};`);
+    for (const para of opts.combatChoice.watch) lines.push(...narrateTextToLines(para));
+    lines.push(`jumpLabel:${afterLabel};`);
+    lines.push('');
+    lines.push(`label:${skipLabel};`);
+    for (const para of opts.combatChoice.skip) lines.push(...narrateTextToLines(para));
+    lines.push(`jumpLabel:${afterLabel};`);
+    lines.push('');
+    lines.push(`label:${afterLabel};`);
+  }
+
   // V2 (death L1): 主叙事后同步玩家状态到 WebGAL 变量 + 死亡判定
   // gen-time 算好的 currentHp / currentSanity 写进 setVar, 然后用 -when= 条件跳
   // jumpLabel 触发对应 bad_end intro 卡, 整本 game over.
@@ -379,6 +416,50 @@ export function sceneToWebgalSection(
   const wantTerminalBtn = isTerminal && opts.terminalExit;
 
   if (!hasExits && !hasInScene && !wantTerminalBtn) {
+    return lines.join('\n');
+  }
+
+  // ─── AI 实时探索模式：用 cocAI 指令替换静态 hub-spoke 探索菜单 ──
+  // cocAI:scene_id; 阻塞 WebGAL，打开 AI 探索浮层，玩家自由探索后
+  // 点「继续剧情」关闭面板，WebGAL 接着显示出口 choose。
+  if (opts.useAiExplore && hasInScene) {
+    const hubLabel = pfx(`${scene.id}_choices`, p);
+    lines.push('');
+    lines.push(`label:${hubLabel};`);
+    lines.push(`cocAI:${scene.id};`);
+
+    // 出口 choose（直接平铺，无 hub 二级）
+    if (hasExits || wantTerminalBtn) {
+      const exitParts: string[] = [];
+      if (scene.exits) {
+        scene.exits.forEach((e, i) => {
+          const target = opts.transitionActions?.has(i)
+            ? pfx(transitionLabelName(scene.id, i), p)
+            : pfx(e.toScene, p);
+          const safeLabel = escapeForWebgal(truncateChoiceLabel(e.condition));
+          const cond = renderFlagRequires(e.requires);
+          exitParts.push(`${cond}${safeLabel}:${target}`);
+        });
+      }
+      if (wantTerminalBtn && opts.terminalExit) {
+        const safeLabel = escapeForWebgal(truncateChoiceLabel(opts.terminalExit.buttonLabel));
+        exitParts.push(`${safeLabel}:${opts.terminalExit.target}`);
+      }
+      lines.push(`choose:${exitParts.join('|')};`);
+    }
+
+    // transition labels（如有过渡叙事）
+    if (opts.transitionActions && scene.exits) {
+      scene.exits.forEach((e, i) => {
+        const actions = opts.transitionActions!.get(i);
+        if (!actions) return;
+        lines.push('');
+        lines.push(`label:${pfx(transitionLabelName(scene.id, i), p)};`);
+        lines.push(...actions.flatMap((a) => actionToWebgalLines(a)));
+        lines.push(`jumpLabel:${pfx(e.toScene, p)};`);
+      });
+    }
+
     return lines.join('\n');
   }
 
@@ -686,6 +767,16 @@ export interface BuildScenarioGameInputOptions {
     maxHp: number;
     maxSanity: number;
   }>;
+  /**
+   * 预演式战斗. key = sceneId, value = { watch, skip } 两版战报段落.
+   * build 脚本预演 scene.mandatoryEvents 后产出, builder 渲染成「观看 / 跳过」分支.
+   */
+  perSceneCombat?: Map<string, { watch: ReadonlyArray<string>; skip: ReadonlyArray<string> }>;
+  /**
+   * AI 实时探索模式（全局开关）.
+   * true 时所有有 inSceneActions 的场景都用 cocAI 指令替换静态探索菜单.
+   */
+  useAiExplore?: boolean;
 }
 
 export function buildScenarioGame(
@@ -739,6 +830,9 @@ export function buildScenarioGame(
       if (trans !== undefined) sceneOpts.transitionActions = trans;
       const inScene = perSceneInSceneActions.get(s.id);
       if (inScene !== undefined) sceneOpts.inSceneActions = inScene;
+      if (opts.useAiExplore) sceneOpts.useAiExplore = true;
+      const combatChoice = opts.perSceneCombat?.get(s.id);
+      if (combatChoice !== undefined) sceneOpts.combatChoice = combatChoice;
       // 只给最后一个 scene 注入 terminal exit (其他 scene 即使没 exits 也不需要)
       if (i === lastSceneIdx && effectiveTerminalExit) {
         sceneOpts.terminalExit = effectiveTerminalExit;

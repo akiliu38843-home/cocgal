@@ -250,13 +250,13 @@ export class LlmAdapter {
       // 首次进场: 完整 system + user
       this.history = [
         { role: 'system', content: SYSTEM_PROMPT_NARRATOR },
-        { role: 'user', content: `${ctx}\n\n请以场景描述开始 narrate 这个场景。输出 JSON。` },
+        { role: 'user', content: `${ctx}\n\n请以场景描述开始 narrate 这个场景。按 system prompt 的 narrate 规则——进场首次叙述写完整、有画面感（200–500字），把氛围、可探索对象、在场 NPC 交代清楚。文本会自动分页，不要怕长。输出 JSON。` },
       ];
     } else {
       // 后续进场: 追加, 保持对话流; trim 防膨胀
       this.history.push({
         role: 'user',
-        content: `[场景切换]\n${ctx}\n\n请以场景描述继续 narrate 这个新场景。注意 reflect 玩家之前的经历 / 选择 / 心智状态。输出 JSON。`,
+        content: `[场景切换]\n${ctx}\n\n请以场景描述继续 narrate 这个新场景。注意 reflect 玩家之前的经历 / 选择 / 心智状态。按 system prompt 的 narrate 规则写完整的进场叙述（200–500字），文本会自动分页。输出 JSON。`,
       });
       this.trimHistory();
     }
@@ -295,7 +295,15 @@ export class LlmAdapter {
     count?: number;
   }): Promise<Array<SuggestedAction>> {
     const count = params.count ?? 4;
-    const msg = `请基于上面那个场景, 生成 ${count} 个"玩家可能想做的小行动" + 结果叙事。
+    const msg = `请基于上面那个场景, 生成最多 ${count} 个"玩家可能想做的小行动" + 结果叙事。
+
+【取材铁律 · 最重要】
+0. 每个行动**必须锚定到上文【本场景 KP 情报库】里的某个调查对象 / NPC / 线索, 或【本场景预设检定】里的某一项**。
+   - resultNarrate / successNarrate **必须复述对应那条情报的真实内容**(保留作者写的细节: 物件、台词、设定), 不是你另写的新剧情。
+   - failNarrate 可以是"没查清/被误导/错过", 但也不能引入情报库里不存在的新事物。
+   - **严禁发明情报库里没有的物件、线索、NPC、事件、地点。** 这是改编不是创作。
+   - 【预设检定】里的每一项都应尽量转成一个带 check 的行动(技能/难度照搬)。
+   - 宁可**少给几个**行动(情报库里有几个可玩对象就给几个), 也**绝不编造**凑满 ${count} 个。情报库只够 2 个就只给 2 个。
 
 【硬约束】
 1. 行动**不能跳场景** —— 只在当前 scene 内的探索 / 观察 / 简短对话 / 尝试小动作
@@ -303,11 +311,11 @@ export class LlmAdapter {
 3. **如果这个行动需要技能 / 运气 / 体能** (撬锁/侦查暗格/聆听细微声音/说服 NPC/快速躲避/识别异常) —— 加 check 字段：
    - skill: 用小写英文 (spot_hidden / listen / locksmith / psychology / persuade / sneak / climb / first_aid / occult / library_use / brawl / dodge ...)
    - difficulty: normal / hard / extreme
-   - successNarrate: 检定成功后的叙事 (1-3 句, 透露更多线索 / 揭示真相)
-   - failNarrate: 检定失败后的叙事 (1-3 句, 模糊 / 误导 / 错过线索 / 出小事故)
-4. 如果是不需要技能的纯观察 / 闻气味 / 摸表面 —— 不加 check, 只用 resultNarrate
+   - successNarrate: 检定成功后的叙事 (约 60–150字, 有画面感, 透露更多线索 / 揭示真相; 文本会自动分页, 不必怕长)
+   - failNarrate: 检定失败后的叙事 (约 60–150字, 模糊 / 误导 / 错过线索 / 出小事故)
+4. 如果是不需要技能的纯观察 / 闻气味 / 摸表面 —— 不加 check, 只用 resultNarrate（约 60–150字, 写出细节与氛围）
 5. **永远不要在 narrate 里写"投出 X" / "你成功了" / "你失败了"** —— 引擎会丢骰子, 你只写叙事的 atmosphere
-6. 4 个行动里建议有 1-2 个带 check, 让玩家感到"决策有重量"
+6. 带不带 check 由情报库决定: 凡对应【预设检定】或情报里写明"需要某技能"的, 就带 check; 纯看/闻/摸的就不带。不要为了凑数硬加或硬减 check。
 7. **如果行动会接触恐怖元素**（看尸体 / 看挖空眼洞 / 触摸不该存在的纹路 / 听到不属于人类的声音 / 读禁书残页 / 闻腐肉味）—— 加 sanityCost 字段:
    - onSuccess: 通过 SAN check 时损失（数字，COC 惯例 0 或 1）
    - onFailure: 失败时损失（"1d2" / "1d4" / "1d6" 等记法）
@@ -393,6 +401,19 @@ export class LlmAdapter {
     });
     this.history.push({ role: 'assistant', content: res.content });
     return parseLlmAction(res.content);
+  }
+
+  /**
+   * 记录玩家刚执行的行动 + 结果到对话历史。
+   * 用于"同一场景多轮探索"：让随后的 suggestActions 知道已经做过什么，
+   * 生成不重复的新行动，把单次探索延展成连续调查。
+   */
+  noteActionTaken(label: string, resultNarrate: string): void {
+    this.history.push({
+      role: 'user',
+      content: `玩家刚刚执行了行动「${label}」。结果：${resultNarrate}\n请记住这一进展。接下来如果让你再生成行动，要基于已发生的剧情，给出**与已做过的不重复**的新探索方向。`,
+    });
+    this.trimHistory();
   }
 
   /** 取当前 history（用于 debug / 存档）*/

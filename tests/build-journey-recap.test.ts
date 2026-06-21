@@ -52,6 +52,25 @@ describe('buildJourneyRecap', () => {
     expect(out).not.toMatch(/^旁白:/m);
   });
 
+  it('探索回响: conditionalEpilogue 渲染成 -when 条件旁白行', () => {
+    const out = buildJourneyRecap({
+      character: makeChar(),
+      initial: { sanity: 60, hp: 11 },
+      finalSanity: 45, finalHp: 9, minSanity: 38, minHp: 7,
+      sanityLossAccum: 15, hpLossAccum: 2, conditions: [],
+      visitedSceneNames: ['图书馆'],
+      conditionalEpilogue: [
+        { flag: 'savedHuman', line: '你救下的人活了下来。' },
+        { flag: 'knowsTruth', line: '你读懂了真相。' },
+      ],
+    });
+    // 每条 → 挂 -when 的旁白，只在 flag 为真时显示
+    expect(out).toContain('旁白:你救下的人活了下来。 -when=savedHuman==true;');
+    expect(out).toContain('旁白:你读懂了真相。 -when=knowsTruth==true;');
+    // 条件行在最终回顾卡之前
+    expect(out.indexOf('-when=savedHuman==true;')).toBeLessThan(out.indexOf('intro:你的旅程|'));
+  });
+
   it('心智 SAN 跌到 0: 不是同一个人结语', () => {
     const out = buildJourneyRecap({
       character: makeChar({ currentSanity: 0 }),

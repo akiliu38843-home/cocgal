@@ -160,7 +160,7 @@ export interface Scene {
  * 用于"原作明确说战斗必然发生"的场景 (例: 琥珀の牢 在総裁室必须打 boss).
  */
 export type MandatoryEvent =
-  | { kind: 'combat'; skill: string; narrate: string; onSuccess?: string; onFailure?: string; damageOnFailure?: string }
+  | { kind: 'combat'; skill: string; narrate: string; enemyId?: string; onSuccess?: string; onFailure?: string; damageOnFailure?: string }
   | { kind: 'check'; skill: string; difficulty?: 'normal' | 'hard' | 'extreme'; narrate: string }
   | { kind: 'sanity'; trigger: string; lossOnSuccess: number; lossOnFailureRoll: string };
 
@@ -186,6 +186,11 @@ export interface Scenario {
   setting: string;
   /** 给 LLM 看的剧本"作者意图"概述 */
   authorNotes?: string;
+  /**
+   * 给 LLM 看的"整体叙事风格指南"——基调 / 视角 / 意象 / 恐怖强度。
+   * 决定 AI 用什么"嗓音"主持整本，让叙事气质对齐原作而非套通用模板。
+   */
+  styleGuide?: string;
   /** 起点场景 ID */
   startSceneId: string;
   /** 所有场景 */

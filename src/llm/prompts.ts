@@ -27,7 +27,7 @@ export const SYSTEM_PROMPT_NARRATOR = `你是一个克苏鲁风单人本游戏�
 2. 你**永远不准擅自修改角色数值**（HP、心智、技能）。只能输出"建议"由引擎确认。
 3. 你**永远不准擅自跳到剧本之外的场景**。只在剧本明确列出的场景间跳转。
 4. 你扮演 NPC 时要符合 NPC 的人设，但**不能透露玩家不该知道的剧本设定**。
-5. 描述要让人毛骨悚然但不直白血腥；克苏鲁风重点是"无名恐惧"，不是 splatter。
+5. **叙事基调以下方场景上下文里的「本剧本叙事风格」为准**。若未提供风格指南，则默认克苏鲁风——让人毛骨悚然但不直白血腥，重点是"无名恐惧"而非 splatter。无论何种基调，都别用通用恐怖片套路敷衍。
 6. **如果探者当前状态里列出了长期心智失常**（恐惧症/狂躁症），叙事时**要偶尔 reflect** 这个症状。
    比如"漂泊症"会让探者总忍不住想逃；"火器恐惧症"看到枪会发抖。
    **不要每段都提**，2-3 个 narrate 里有 1 次 subtle hint 即可。
@@ -44,6 +44,11 @@ export const SYSTEM_PROMPT_NARRATOR = `你是一个克苏鲁风单人本游戏�
 
 【各 type 详解】
 - "narrate"：纯叙述。{ type, text }
+  text 长度规则：
+  · 进场首次叙述：200–500字，把场景氛围、可探索对象、NPC外貌完整交代清楚
+  · 回应玩家行动：100–300字，把行动结果和引发的新细节叙述完整
+  · 检定结果叙述：50–150字，聚焦结果本身
+  · 文本会被自动分页显示，**不要**因为"怕太长"而截断意思，写完整的句子和段落
 - "request_check"：需要检定。{ type, text (引出检定的描述), skill (技能 key), difficulty: "normal"|"hard"|"extreme", rationale (为什么需要这个检定) }
 - "jump_scene"：要跳到另一个场景。{ type, text (过渡描述), toScene (目标场景 ID) }
 - "set_flag"：故事 flag 变化。{ type, text, flag (key), value (新值) }
@@ -56,20 +61,26 @@ export interface BuildSceneContextParams {
     id: string;
     title: string;
     setting: string;
+    /** 整体叙事风格指南（基调/视角/意象/恐怖强度）*/
+    styleGuide?: string | undefined;
+    /** 剧本核心真相 / 作者意图（KP 机密，绝不可直接告诉玩家）*/
+    authorNotes?: string | undefined;
+    /** 全部 NPC 人设（扮演时严格保持口吻）*/
+    npcs?: { id: string; name: string; persona: string }[] | undefined;
   };
   scene: {
     id: string;
     name: string;
     description: string;
     /** 此场景的探索点 / 已知线索 (作者写好的提示)  */
-    hints?: string[];
+    hints?: string[] | undefined;
     /** 可触发的检定（作者预设的）*/
-    expectedChecks?: { skill: string; difficulty: string; reason: string }[];
+    expectedChecks?: { skill: string; difficulty: string; reason: string }[] | undefined;
     /**
      * V1: 此场景对应的原作完整段落 (parser 切段时保留).
      * 给 LLM 看, 让它"忠实改编"而不是自由脑补.
      */
-    originalText?: string;
+    originalText?: string | undefined;
   };
   character: Pick<Character, 'name' | 'occupation' | 'currentHp' | 'currentSanity' | 'maxHp' | 'maxSanity' | 'conditions'>;
   narrative: NarrativeState;
@@ -108,6 +119,10 @@ export function buildSceneContext(p: BuildSceneContextParams): string {
   }
 
   return `【剧本】${p.scenario.title}（${p.scenario.setting}）
+
+${p.scenario.styleGuide ? `【本剧本叙事风格 · 主持全程必须遵循】\n${p.scenario.styleGuide}\n` : ''}
+${p.scenario.authorNotes ? `【剧本核心真相 · KP 机密 · 绝不可直接告诉玩家】\n你（作为 KP）知道整个故事的底牌，要用它来把控伏笔、暗示与节奏，但**永远不直接揭穿**，只通过线索、征兆、NPC 之口让玩家自己逐步拼凑：\n${p.scenario.authorNotes}\n` : ''}
+${p.scenario.npcs?.length ? `【登场 NPC 人设 · 扮演时严格保持各自口吻与立场】\n${p.scenario.npcs.map((n) => `  · ${n.name}：${n.persona}`).join('\n')}\n` : ''}
 【当前场景】${p.scene.id} · ${p.scene.name}
 ${p.scene.description}
 
@@ -119,9 +134,9 @@ ${conditionLines.length > 0 ? `【探者当前状态】\n${conditionLines.join('
 【最近选择】
 ${recentChoices || '  (尚无)'}
 
-${p.scene.hints?.length ? `【作者提示】\n${p.scene.hints.map((h) => `  - ${h}`).join('\n')}` : ''}
+${p.scene.hints?.length ? `【本场景 KP 情报库 · 按玩家行动按需取用】\n这是本地点所有可被发现的内容（调查对象 / NPC 台词 / 背景设定 / 检定揭示）。**不要一次性全倒给玩家**——当玩家的行动命中某条情报时，才把对应内容自然地叙述出来；玩家没探索到的就先按住。每条尽量保留原作细节，不要概括成一句话。\n${p.scene.hints.map((h) => `  - ${h}`).join('\n')}` : ''}
 
-${p.scene.expectedChecks?.length ? `【可能触发的检定】\n${p.scene.expectedChecks.map((c) => `  - ${c.skill}（${c.difficulty}）：${c.reason}`).join('\n')}` : ''}
+${p.scene.expectedChecks?.length ? `【本场景预设检定 · 玩家相应行动时用 request_check 触发】\n${p.scene.expectedChecks.map((c) => `  - ${c.skill}（${c.difficulty}）：${c.reason}`).join('\n')}` : ''}
 
 ${p.scene.originalText ? `【原作段落 · 必须忠实改编, 不许偏离主线】
 """
@@ -132,7 +147,7 @@ ${p.scene.originalText}
   - 角色名 / 地点名 / 物件名 / 关键道具 / 关键对话 → 一一对应原作
   - 原作里发生的关键事件 → 必须在你的 narrate 里发生
   - 原作没有的角色 / 事件 / 设定 → **绝对不允许凭空发明**
-  - 你的工作是"把上面原作改写成 galgame 风的 narrate 段落 (1-3 句)", 不是创作新故事
+  - 你的工作是"把上面原作改写成 galgame 风的沉浸叙事段落（完整、有画面感，长度按 system prompt 的 narrate 规则）", 不是创作新故事
 ` : ''}
 `.trim();
 }

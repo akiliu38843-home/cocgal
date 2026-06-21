@@ -102,6 +102,51 @@ function transformVerbatim(text: string): string {
   return text.replace(/调查员/g, '林夏');
 }
 
+// 手工改编的玩家向叙事 —— 给原作里几乎全是 KP 指令、无法靠 annotation 自动改编的场景.
+// 这些场景的 v2 originalText 是「如果调查员…就跳到」这类主持人手册原文, 直接给玩家看是 bug.
+// 按原作机制改写成第二人称沉浸叙事 (具体分支结果由 exits/flags + ending router 决定, 这里只铺场).
+const MANUAL_NARRATE: Record<string, string> = {
+  scene_president_office:
+    '总裁室的门在身后合拢。房间尽头，川上瑞己缓缓转过身——\n\n' +
+    '那已经不再是一张人脸。皮肤下有东西在游动，鳞片顺着脖颈一路爬上下颌，他的瞳孔竖成一道细缝。\n\n' +
+    '「你来得太晚了。」他的声音里混着嘶嘶的气音，「不过没关系——教团等这一天，已经很久了。」\n\n' +
+    '系统监察室的密码就藏在这间屋子里。但要拿到它，你必须先面对眼前这头正在褪去人形的东西。',
+  scene_roof_path:
+    '你选择了屋顶。\n\n' +
+    '直升机停在五十层的停机坪上，旋翼在夜风里轻轻晃动——如果伊藤还活着、还愿意信你，他能开走它。这是你们唯一的退路。\n\n' +
+    '可那东西不会放你们走。它会撕开每一扇门追上来。总得有人挡在它面前，哪怕只换来几十秒。\n\n' +
+    '系统监察室的自爆装置一旦启动，倒计时六十秒——刚好够你冲上屋顶。\n\n' +
+    '你深吸一口气，握紧了手里的东西。',
+  scene_first_floor_path:
+    '你选择了一楼。\n\n' +
+    '电梯门合拢的瞬间，井道里钻出蛇来——一条，两条，缠上你的脚踝。你只能死死撑住，等电梯落到底。\n\n' +
+    '一楼大厅在爆炸的余波里震颤，身后的蛇群随着建筑的崩塌一同消失。\n\n' +
+    '可大门之外，是整条街的丧尸，它们已经闻到了活人的气味。\n\n' +
+    '你想起手里那包死之粉——撒在自己身上，它们就会把你当成同类。这是你走出这扇门唯一的办法。',
+  scene_sample_vault:
+    '这个房间冷得刺骨，温度计停在 -20℃。\n\n' +
+    '四壁的架子上排满了样本。你在层层冰霜之间仔细翻找，终于摸到两只小瓶，里面是暗红色的液体。\n\n' +
+    '瓶身上贴着标签——一只写着「伊藤敦」，另一只，写着你自己的名字。',
+};
+
+// 清洗残留的 KP 原文痕迹 (给没进 MANUAL_NARRATE 的场景兜底). 只删「绝对是主持人向」的结构:
+//   数值卡头 ＜蛇人＞马勒乌斯 p104 / 单独的 SAN 检查·骰子记法 / 页码 pNNN /
+//   "如果调查员…跳到…" 跳转指令 / 伊藤承伤注 / KP 兜底注 / "＜技能＞成功的话," 检定话术
+function sanitizeKeeperText(text: string): string {
+  let t = text;
+  t = t.replace(/＜[^＞\n]+＞[^\n]*?p\d{2,4}/g, '');     // 数值卡头 + 页码
+  t = t.replace(/\bp\d{2,4}\b/g, '');                    // 残留页码
+  t = t.replace(/[^。！？\n]*?如果(调查员|林夏)[^。！？\n]*?跳到[^。！？\n]*?[。！？]?/g, ''); // 跳转指令
+  t = t.replace(/（?伊藤(本回合)?(必须)?承受?\s*\d*\s*回?合?[^）。\n]*）?/g, '');  // 承伤注
+  t = t.replace(/（[^）\n]*?KP\s*兜底[^）\n]*?）/g, '');   // (是 KP 兜底)
+  t = t.replace(/[^。！？\n]*?是\s*KP\s*兜底[^。！？\n]*?[。！？]?/g, '');
+  t = t.replace(/＜[^＞\n]+＞\s*成功的话，?/g, '');         // "＜目星＞成功的话，" → 删话术前缀
+  t = t.replace(/^[ \t]*SAN\s*值?\s*检[查定][ \t]*$/gm, ''); // 单独的 SAN 检定行
+  t = t.replace(/^[ \t]*\d+\s*\/\s*\d*[dD]?\d+[ \t]*$/gm, ''); // 单独的骰子记法行 0/1D6
+  t = t.replace(/\n{3,}/g, '\n\n').replace(/[ \t]+\n/g, '\n').trim(); // 收拢空白
+  return t;
+}
+
 // ─── 主合并逻辑 ──────────────────────────────────
 async function main() {
   const segments = await loadSegments();
@@ -112,6 +157,8 @@ async function main() {
   const dialogues: Record<string, { lines: DialogueLine[] }> = JSON.parse(await readFile(join(KOHAKU_DIR, 'dialogues.json'), 'utf-8')).dialogues;
   const endingsRaw = JSON.parse(await readFile(join(KOHAKU_DIR, 'endings.json'), 'utf-8'));
   const endings: EndingDef[] = endingsRaw.endings;
+  const enemyDefs: Record<string, unknown> = JSON.parse(await readFile(join(KOHAKU_DIR, 'enemies.json'), 'utf-8')).enemies;
+  const ENEMY_KEYS = new Set(Object.keys(enemyDefs));
 
   const v2: Scenario = JSON.parse(await readFile(join(KOHAKU_DIR, 'kohaku.v2.scenario.json'), 'utf-8'));
   console.log(`📖 v2: ${v2.scenes.length} 场景 · ${segments.length} 源段 · ${Object.keys(annotations).length} 标注`);
@@ -205,6 +252,50 @@ async function main() {
     sceneNarrate.set(ch.sceneId, lines);
   }
 
+  // ── 折叠战斗段 → mandatoryEvents ──────────────────
+  // 一个场景里同一敌人的多段战斗 = 一场仗（按首段顺序排）。
+  // 只接受 enemies.json 精确匹配的 enemyId；对不上的（混合波 / 剧情桥段）跳过并打日志，不静默丢。
+  interface CombatEvent { kind: 'combat'; skill: string; narrate: string; enemyId: string }
+  // 按类别生成开场白（原文首段是数值卡，不能直接用）
+  const combatIntro = (name: string, category: string): string => {
+    if (category === 'human') return `${name}挡住了去路，朝你逼近——战斗无法避免。`;
+    if (category === 'deity') return `${name}缓缓转向你。空气仿佛凝固，理智在尖叫着后退。`;
+    return `${name}从阴影里扑了出来！`; // monster 等
+  };
+  const sceneCombat = new Map<string, CombatEvent[]>();
+  const skippedRefs = new Set<string>(); // 按 场景:敌人(原因) 去重，避免连续多段刷屏
+  for (const ch of chapters) {
+    if (!ch.sceneId) continue;
+    const [start, end] = parseRange(ch.range);
+    const firstSeg = new Map<string, number>(); // enemyId → 首段 index
+    for (let i = start; i <= end; i++) {
+      const a = annotations[String(i).padStart(3, '0')];
+      if (!a || !a.tags.includes('c')) continue;
+      const ref = a.enemy ?? a.enemyDataRef;
+      if (!ref) continue;
+      if (!ENEMY_KEYS.has(ref)) { skippedRefs.add(`${ch.sceneId}:${ref}(未知)`); continue; }
+      const def = enemyDefs[ref] as { name?: string; category?: string };
+      if (def.category === 'ally') { skippedRefs.add(`${ch.sceneId}:${ref}(盟友非敌人)`); continue; }
+      if (!firstSeg.has(ref)) firstSeg.set(ref, i);
+    }
+    if (firstSeg.size === 0) continue;
+    const evs: CombatEvent[] = [...firstSeg.entries()]
+      .sort((x, y) => x[1] - y[1])
+      .map(([enemyId]) => {
+        const def = enemyDefs[enemyId] as { name?: string; category?: string };
+        return {
+          kind: 'combat' as const,
+          skill: '', // 留空 = 引擎自动选技能（有枪用枪，否则斗殴）
+          enemyId,
+          narrate: combatIntro(def.name ?? enemyId, def.category ?? 'monster'),
+        };
+      });
+    sceneCombat.set(ch.sceneId, evs);
+  }
+  const totalFights = [...sceneCombat.values()].reduce((n, e) => n + e.length, 0);
+  console.log(`⚔️  ${totalFights} 场战斗注入 ${sceneCombat.size} 个场景`);
+  if (skippedRefs.size) console.log(`⚠️  跳过 ${skippedRefs.size} 类战斗引用: ${[...skippedRefs].join(', ')}`);
+
   // 把 sceneNarrate 写入对应 v2 scene
   let updated = 0;
   for (const scene of v2.scenes) {
@@ -221,8 +312,34 @@ async function main() {
       // 合并已有 (例如 v2 已经手写过的) + v3
       scene.inSceneActions = [...(scene.inSceneActions ?? []), ...inSceneActions];
     }
+    const combatEvents = sceneCombat.get(scene.id);
+    if (combatEvents && combatEvents.length > 0) {
+      const existing = (scene.mandatoryEvents as CombatEvent[] | undefined) ?? [];
+      scene.mandatoryEvents = [...existing, ...combatEvents];
+    }
   }
   console.log(`✏️  ${updated} 场景的 description 被 v3 narrate 覆盖`);
+
+  // 终洗：手工改编覆盖 + KP 原文清洗（修复"跑团原文泄漏给玩家"的 bug）
+  let overridden = 0;
+  let cleaned = 0;
+  for (const scene of v2.scenes) {
+    const manual = MANUAL_NARRATE[scene.id];
+    if (manual) {
+      scene.description = manual;
+      scene.originalText = manual;
+      overridden++;
+    } else {
+      const before = (scene.originalText ?? scene.description ?? '') as string;
+      const after = sanitizeKeeperText(before);
+      if (after !== before) {
+        scene.description = after;
+        scene.originalText = after;
+        cleaned++;
+      }
+    }
+  }
+  console.log(`🧹 ${overridden} 场景手工改编覆盖 · ${cleaned} 场景清洗 KP 原文`);
 
   // 更新 endings (替换 v2.endings)
   v2.endings = endings.map((e) => ({

@@ -1,7 +1,7 @@
 // CLI 调查员向导 —— 交互式问问题 / 投点 / 选职业 / 落盘
 //
 // 跑法：npm run create:character
-// 输出：~/.ai-coc-keeper/characters/<id>.json
+// 输出：~/.cocgal/characters/<id>.json
 
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
@@ -22,7 +22,7 @@ const ask = (q: string): Promise<string> => rl.question(q);
 const rng = new DefaultRng();
 
 console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-console.log('   ai-coc-keeper · 调查员创建向导 (COC 7e)');
+console.log('   cocgal · 调查员创建向导 (COC 7e)');
 console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
 
 async function main(): Promise<void> {

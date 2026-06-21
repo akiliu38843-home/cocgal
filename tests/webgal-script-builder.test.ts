@@ -179,6 +179,66 @@ describe('splitIntoPages', () => {
     expect(out).toContain('(sawEvidence==2&&isAngry==false)->复合:scene_d');
   });
 
+  it('combatChoice: 生成观看/跳过分支，两条路汇合到 fight_done', () => {
+    const scene: Scene = {
+      id: 'scene_fight',
+      name: '走廊',
+      description: '走廊空荡荡。',
+      exits: [{ toScene: 'scene_next', condition: '继续' }],
+    };
+    const out = sceneToWebgalSection(scene, {
+      combatChoice: {
+        watch: ['所员扑了上来！', '你开枪射击所员——成功！造成 7 点伤害。', '（所员 · 胜利　HP 5/12）'],
+        skip: ['所员扑了上来！', '（所员 · 胜利　HP 5/12）'],
+      },
+      stateAfterScene: { currentHp: 5, currentSanity: 59, maxHp: 12, maxSanity: 60 },
+      deadEndLabel: 'bad_end_dead',
+    });
+    // 选项菜单 + 两个分支 label + 汇合 label
+    expect(out).toContain('choose:▶ 观看战斗:scene_fight_fight|⏭ 跳过战斗（直接看结果）:scene_fight_fight_skip;');
+    expect(out).toContain('label:scene_fight_fight;');
+    expect(out).toContain('label:scene_fight_fight_skip;');
+    expect(out).toContain('label:scene_fight_fight_done;');
+    // watch 有逐回合，skip 没有
+    expect(out).toContain('你开枪射击所员');
+    // 两条分支都跳到 fight_done
+    expect((out.match(/jumpLabel:scene_fight_fight_done;/g) ?? []).length).toBe(2);
+    // 汇合后才同步状态 + 死亡判定（两条路一致）
+    expect(out.indexOf('label:scene_fight_fight_done;')).toBeLessThan(out.indexOf('setVar:currentHp=5;'));
+    expect(out).toContain('jumpLabel:bad_end_dead -when=currentHp<=0;');
+  });
+
+  it('combatChoice: 不传时无战斗痕迹', () => {
+    const scene: Scene = { id: 's', name: 'S', description: '平静。', exits: [{ toScene: 't', condition: '走' }] };
+    const out = sceneToWebgalSection(scene);
+    expect(out).not.toContain('观看战斗');
+  });
+
+  it('战斗失败 (战后 HP=0) → dead end 可达：守卫跳转 + bad_end 落点都生成', () => {
+    const sc: Scenario = {
+      id: 'test', title: '测试', setting: '测试', startSceneId: 's1', schemaVersion: 1, npcs: [],
+      scenes: [
+        { id: 's1', name: '战斗', description: '一场恶战。', exits: [{ toScene: 's2', condition: '继续' }] },
+        { id: 's2', name: '尾声', description: '结束。' },
+      ],
+    };
+    const endState = new Map([
+      ['s1', { currentHp: 0, currentSanity: 30, maxHp: 12, maxSanity: 60 }], // 战败
+      ['s2', { currentHp: 0, currentSanity: 30, maxHp: 12, maxSanity: 60 }],
+    ]);
+    const built = buildScenarioGame(sc, new Map(), new Map(), new Map(), {
+      perSceneEndState: endState,
+      perSceneCombat: new Map([['s1', { watch: ['僵尸的最后一击将你掀翻在地。'], skip: ['僵尸的最后一击将你掀翻在地。'] }]]),
+    });
+    const scenes = built.sceneFiles.get('scenes') ?? '';
+    // s1 战后写 HP=0 + 守卫跳转
+    expect(scenes).toContain('setVar:currentHp=0;');
+    expect(scenes).toContain('jumpLabel:bad_end_dead -when=currentHp<=0;');
+    // dead end 落点标签存在（跳转可达，不会跳空）
+    expect(scenes).toContain('label:bad_end_dead;');
+    expect(scenes).toContain('你死了。');
+  });
+
   it('V2 flag: exit.sets 在 transition 里 setVar', () => {
     const scene: Scene = {
       id: 'scene_a',

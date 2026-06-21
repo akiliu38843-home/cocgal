@@ -19,6 +19,33 @@ export class DefaultRng implements Rng {
 }
 
 /**
+ * 种子确定性 RNG（mulberry32）——同一种子永远产出同一串伪随机数。
+ * 用于「构建时预演战斗」：每次打包结果可复现，不依赖 Math.random。
+ *
+ * @example
+ * const rng = new SeededRng(42);
+ * rng.rollInt(1, 100); // 同一种子每次都一样
+ */
+export class SeededRng implements Rng {
+  private state: number;
+  constructor(seed: number) {
+    // 保证非零、取 32 位
+    this.state = (seed >>> 0) || 0x9e3779b9;
+  }
+  next(): number {
+    // mulberry32
+    this.state = (this.state + 0x6d2b79f5) >>> 0;
+    let t = this.state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  rollInt(min: number, max: number): number {
+    return Math.floor(this.next() * (max - min + 1)) + min;
+  }
+}
+
+/**
  * 确定性 RNG —— 按预设序列返回结果。
  * 测试用：明确知道每次投点结果，可以精确断言。
  *
